@@ -1,6 +1,7 @@
 #!/bin/bash -e
 
 . ./include/depinfo.sh
+. ./include/mpv-fetch.sh
 
 [ -z "$IN_CI" ] && IN_CI=0
 [ -z "$WGET" ] && WGET=wget
@@ -74,7 +75,17 @@ if [ ! -d lua ]; then
 fi
 
 # libplacebo
-[ ! -d libplacebo ] && git clone --depth 1 --recursive https://github.com/haasn/libplacebo
+if [ ! -d libplacebo ]; then
+	mkdir libplacebo
+	(
+		cd libplacebo
+		git init
+		git remote add origin https://github.com/FongMi/libplacebo.git
+		git fetch --depth 1 origin "$v_libplacebo"
+		git checkout FETCH_HEAD
+		git submodule update --init --recursive --depth 1
+	)
+fi
 
 
 # nghttp2 (HTTP/2 support for curl)
@@ -92,16 +103,6 @@ if [ ! -d curl ]; then
 fi
 
 # mpv
-if [ ! -d mpv ]; then
-	mkdir mpv
-	cd mpv
-	git init
-	git remote add origin https://github.com/mpv-player/mpv.git
-	git fetch --depth 1 origin $v_mpv
-	git checkout FETCH_HEAD
-	git apply -3 ../../patches/mpv_video_shaders.patch
-	git apply ../../patches/0001-command-add-estimated-frame-number-to-MPV_EVENT_TICK.patch
-	cd ..
-fi
+fetch_mpv_source mpv
 
 cd ..

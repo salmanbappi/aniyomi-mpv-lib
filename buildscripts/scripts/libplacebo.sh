@@ -15,7 +15,14 @@ fi
 
 unset CC CXX
 meson setup $build --cross-file "$prefix_dir"/crossfile.txt \
-	-Dvulkan=disabled -Ddemos=false
+	-Dopengl=enabled -Dvulkan=disabled \
+	-Dshaderc=disabled -Dglslang=disabled \
+	-Ddemos=false
+
+grep -Eq "^#define PL_HAVE_OPENGL 1([[:space:]]|$)" "$build/src/include/libplacebo/config.h" || {
+	echo "libplacebo PL_HAVE_OPENGL=1 is missing." >&2
+	exit 1
+}
 
 ninja -C $build -j$cores
 DESTDIR="$prefix_dir" ninja -C $build install
