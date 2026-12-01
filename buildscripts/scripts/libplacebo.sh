@@ -15,9 +15,11 @@ fi
 
 unset CC CXX
 meson setup $build --cross-file "$prefix_dir"/crossfile.txt \
+	-Db_lto=true -Db_lto_mode=thin \
 	-Dopengl=enabled -Dvulkan=disabled \
 	-Dshaderc=disabled -Dglslang=disabled \
-	-Ddemos=false
+	-Dlcms=disabled -Dd3d11=disabled -Dunwind=disabled \
+	-Ddemos=false -Dtests=false -Dbench=false -Dfuzz=false
 
 grep -Eq "^#define PL_HAVE_OPENGL 1([[:space:]]|$)" "$build/src/include/libplacebo/config.h" || {
 	echo "libplacebo PL_HAVE_OPENGL=1 is missing." >&2
