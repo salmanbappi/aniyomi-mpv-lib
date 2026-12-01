@@ -1,0 +1,351 @@
+diff --git a/video/out/hwdec/hwdec_aimagereader.c b/video/out/hwdec/hwdec_aimagereader.c
+index 7bc607e..184ecd4 100644
+--- a/video/out/hwdec/hwdec_aimagereader.c
++++ b/video/out/hwdec/hwdec_aimagereader.c
+@@ -132,7 +132,7 @@ struct priv {
+     int32_t last_checked_data_space;
+     // MediaCodec release and AImageReader availability are asynchronous.
+     struct mp_image *pending_frame;
+-    int64_t pending_timestamp_ns;
++    uint8_t pending_retries;
+     struct aimage_stats stats;
+ 
+     EGLImageKHR (EGLAPIENTRY *CreateImageKHR)(
+@@ -308,19 +308,28 @@ static const struct {
+     LIB_FUNCTION(AImageReader_newWithUsage),
+     LIB_FUNCTION(AImageReader_getWindow),
+     LIB_FUNCTION(AImageReader_setImageListener),
+-    LIB_FUNCTION(AImageReader_setBufferRemovedListener),
+     LIB_FUNCTION(AImageReader_acquireLatestImage),
+-    LIB_FUNCTION(AImageReader_acquireLatestImageAsync),
+     LIB_FUNCTION(AImageReader_delete),
+     LIB_FUNCTION(AImage_getHardwareBuffer),
+-    LIB_FUNCTION(AImage_getCropRect),
+-    LIB_FUNCTION(AImage_getTimestamp),
+     LIB_FUNCTION(AImage_delete),
+-    LIB_FUNCTION(AImage_deleteAsync),
+     LIB_FUNCTION(AHardwareBuffer_describe),
+     LIB_FUNCTION(ANativeWindow_toSurface),
+     { NULL, 0 },
+ };
++
++// Optional/Vulkan-only or newer-API symbols resolved without failing GL init.
++static const struct {
++    const char *symbol;
++    int offset;
++} optional_lib_functions[] = {
++    LIB_FUNCTION(AImageReader_setBufferRemovedListener),
++    LIB_FUNCTION(AImageReader_acquireLatestImageAsync),
++    LIB_FUNCTION(AImage_getCropRect),
++    LIB_FUNCTION(AImage_getDataSpace),
++    LIB_FUNCTION(AImage_getTimestamp),
++    LIB_FUNCTION(AImage_deleteAsync),
++    { NULL, 0 },
++};
+ #undef LIB_FUNCTION
+ 
+ static void *resolve_lib_symbol(struct priv_owner *p, const char *symbol)
+@@ -361,8 +370,11 @@ static bool load_lib_functions(struct priv_owner *p, struct mp_log *log)
+         *(void **) ((uint8_t*)p + lib_functions[i].offset) = fun;
+     }
+ 
+-    *(void **)&p->AImage_getDataSpace =
+-        resolve_lib_symbol(p, "AImage_getDataSpace");
++    for (int i = 0; optional_lib_functions[i].symbol; i++) {
++        void *fun = resolve_lib_symbol(p, optional_lib_functions[i].symbol);
++        if (fun)
++            *(void **) ((uint8_t*)p + optional_lib_functions[i].offset) = fun;
++    }
+ 
+     return true;
+ }
+@@ -695,6 +707,9 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+     return 0;
+ }
+ 
++static void delete_image(struct priv_owner *o, struct mp_log *log,
++                         AImage *image, int fence_fd);
++
+ static bool release_gl_mapping(struct ra_hwdec_mapper *mapper)
+ {
+     struct priv *p = mapper->priv;
+@@ -734,10 +749,8 @@ static bool release_gl_mapping(struct ra_hwdec_mapper *mapper)
+         p->egl_image_display = EGL_NO_DISPLAY;
+     }
+     if (p->image) {
+-        if (fence != EGL_NO_NATIVE_FENCE_FD_ANDROID)
+-            o->AImage_deleteAsync(p->image, fence); // transfers fence ownership
+-        else
+-            o->AImage_delete(p->image);
++        delete_image(o, mapper->log, p->image,
++                     fence != EGL_NO_NATIVE_FENCE_FD_ANDROID ? fence : -1);
+         p->image = NULL;
+     }
+     mp_image_unrefp(&p->gl_source_frame);
+@@ -786,6 +799,7 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
+                p->stats.acquire_timeouts, p->stats.stale_images,
+                p->stats.newer_images, p->stats.acquire_errors);
+     mp_image_unrefp(&p->pending_frame);
++    p->pending_retries = 0;
+ #if HAVE_VULKAN
+     struct priv_owner *o = mapper->owner->priv;
+     if (p->backend == MAPPER_BACKEND_VULKAN) {
+@@ -813,18 +827,46 @@ static void mapper_unmap(struct ra_hwdec_mapper *mapper)
+     // is ready. A different buffer must acquire its own matching image.
+ }
+ 
+-static void delete_image(struct priv_owner *o, AImage *image, int fence_fd)
++static bool wait_fence_fd(struct mp_log *log, int *fence_fd, const char *label)
+ {
+-    if (fence_fd >= 0)
+-        o->AImage_deleteAsync(image, fence_fd);
+-    else
+-        o->AImage_delete(image);
++    if (*fence_fd < 0)
++        return true;
++
++    struct pollfd fence = {
++        .fd = *fence_fd,
++        .events = POLLIN,
++    };
++    int poll_result;
++    do {
++        poll_result = poll(&fence, 1, 100);
++    } while (poll_result < 0 && (errno == EINTR || errno == EAGAIN));
++
++    bool ok = poll_result > 0 && !(fence.revents & (POLLERR | POLLNVAL));
++    if (!ok) {
++        mp_err(log, "Waiting for %s fence failed: %d (revents 0x%x)\n",
++               label, poll_result, (unsigned)fence.revents);
++    }
++    close(*fence_fd);
++    *fence_fd = -1;
++    return ok;
++}
++
++static void delete_image(struct priv_owner *o, struct mp_log *log,
++                         AImage *image, int fence_fd)
++{
++    if (fence_fd >= 0) {
++        if (o->AImage_deleteAsync) {
++            o->AImage_deleteAsync(image, fence_fd);
++            return;
++        }
++        wait_fence_fd(log, &fence_fd, "AImage delete");
++    }
++    o->AImage_delete(image);
+ }
+ 
+ static media_status_t acquire_latest_image(struct ra_hwdec_mapper *mapper,
+                                            AImage **image,
+-                                           int *acquire_fence,
+-                                           int64_t expected_timestamp_ns)
++                                           int *acquire_fence)
+ {
+     struct priv *p = mapper->priv;
+     struct priv_owner *o = mapper->owner->priv;
+@@ -844,40 +886,8 @@ static media_status_t acquire_latest_image(struct ra_hwdec_mapper *mapper,
+         {
+             ret = o->AImageReader_acquireLatestImage(o->reader, image);
+         }
+-        if (ret == AMEDIA_OK) {
+-            int64_t image_timestamp_ns;
+-            ret = o->AImage_getTimestamp(*image, &image_timestamp_ns);
+-            if (ret != AMEDIA_OK) {
+-                MP_ERR(mapper, "getTimestamp failed: %d\n", ret);
+-                delete_image(o, *image, *acquire_fence);
+-                *image = NULL;
+-                *acquire_fence = -1;
+-                return ret;
+-            }
+-
+-            if (image_timestamp_ns == expected_timestamp_ns)
+-                return AMEDIA_OK;
+-
+-            if (image_timestamp_ns < expected_timestamp_ns) {
+-                p->stats.stale_images++;
+-                MP_VERBOSE(mapper, "Discarding stale AImage timestamp "
+-                                   "(expected %" PRId64 ", got %" PRId64 ")\n",
+-                           expected_timestamp_ns, image_timestamp_ns);
+-                delete_image(o, *image, *acquire_fence);
+-                *image = NULL;
+-                *acquire_fence = -1;
+-                continue;
+-            }
+-
+-            p->stats.newer_images++;
+-            MP_ERR(mapper, "AImage timestamp is newer than the MediaCodec "
+-                           "frame (expected %" PRId64 ", got %" PRId64 ")\n",
+-                   expected_timestamp_ns, image_timestamp_ns);
+-            delete_image(o, *image, *acquire_fence);
+-            *image = NULL;
+-            *acquire_fence = -1;
+-            return AMEDIA_ERROR_UNKNOWN;
+-        }
++        if (ret == AMEDIA_OK)
++            return AMEDIA_OK;
+         if (ret != AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE)
+             return ret;
+ 
+@@ -921,16 +931,6 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+             return 0;
+     }
+     AVMediaCodecBuffer *buffer = (AVMediaCodecBuffer *)mapper->src->planes[3];
+-    int64_t presentation_time_us;
+-    if (av_mediacodec_get_buffer_timestamp(buffer, &presentation_time_us) < 0 ||
+-        presentation_time_us < INT64_MIN / 1000 ||
+-        presentation_time_us > INT64_MAX / 1000)
+-    {
+-        MP_ERR(mapper, "MediaCodec output timestamp is unavailable or out of range.\n");
+-        return -1;
+-    }
+-    int64_t expected_timestamp_ns = presentation_time_us * 1000;
+-
+     AVMediaCodecBuffer *pending_buffer = p->pending_frame
+         ? (AVMediaCodecBuffer *)p->pending_frame->planes[3]
+         : NULL;
+@@ -939,37 +939,57 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+         MP_VERBOSE(mapper, "Dropping a pending MediaCodec/AImage match after "
+                            "the output changed\n");
+         mp_image_unrefp(&p->pending_frame);
++        p->pending_retries = 0;
+     }
+-    if (p->pending_frame) {
+-        expected_timestamp_ns = p->pending_timestamp_ns;
+-    } else {
+-        int release_status = av_mediacodec_release_buffer_status(buffer, 1);
+-        if (release_status < 0) {
+-            MP_ERR(mapper, "Failed rendering MediaCodec output buffer\n");
+-            return -1;
+-        }
+-        if (!release_status) {
+-            p->stats.unavailable_outputs++;
+-            MP_ERR(mapper, "MediaCodec output was already released or invalidated "
+-                           "without a matching cached image.\n");
++    if (!p->pending_frame) {
++        // Standard FFmpeg n9.0.2 only exposes av_mediacodec_release_buffer(),
++        // which returns 0 both on submission and on flush-invalidated no-ops.
++        mp_mutex_lock(&o->image_lock);
++        o->image_available = false;
++        mp_mutex_unlock(&o->image_lock);
++
++        int err = av_mediacodec_release_buffer(buffer, 1);
++        if (err < 0) {
++            if (err == AVERROR(ENOENT))
++                return 0;
++            MP_ERR(mapper, "Failed rendering MediaCodec output buffer: %d\n",
++                   err);
+             return -1;
+         }
+         p->stats.render_requests++;
+ 
+         mp_image_setrefp(&p->pending_frame, mapper->src);
+-        p->pending_timestamp_ns = expected_timestamp_ns;
++        p->pending_retries = 0;
+     }
+ 
+     AImage *image = NULL;
+     int acquire_fence = -1;
+-    media_status_t ret =
+-        acquire_latest_image(mapper, &image, &acquire_fence,
+-                             expected_timestamp_ns);
++    media_status_t ret = acquire_latest_image(mapper, &image, &acquire_fence);
+     if (ret == AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE) {
+-        MP_VERBOSE(mapper, "Waiting for frame timed out\n");
+-        return RA_HWDEC_MAP_RETRY;
++        // Bound retries so a buffer dropped by a decoder flush under upstream
++        // FFmpeg n9.0.2 cannot wedge paused or end-of-stream redraws forever.
++        p->pending_retries++;
++        if (p->pending_retries < 2) {
++            MP_VERBOSE(mapper, "Waiting for frame timed out\n");
++            return RA_HWDEC_MAP_RETRY;
++        }
++        if (!p->gl_source_frame && p->pending_retries < 5) {
++            MP_VERBOSE(mapper, "Waiting for initial frame timed out\n");
++            return RA_HWDEC_MAP_RETRY;
++        }
++        p->stats.unavailable_outputs++;
++        mp_image_unrefp(&p->pending_frame);
++        p->pending_retries = 0;
++        if (p->gl_source_frame) {
++            MP_VERBOSE(mapper, "No AImage arrived for released MediaCodec "
++                               "buffer; reusing previous frame.\n");
++            return 0;
++        }
++        MP_ERR(mapper, "No initial AImage arrived for MediaCodec buffer.\n");
++        return -1;
+     }
+     mp_image_unrefp(&p->pending_frame);
++    p->pending_retries = 0;
+     if (ret != AMEDIA_OK) {
+         p->stats.acquire_errors++;
+         MP_ERR(mapper, "acquireLatestImage failed: %d\n", ret);
+@@ -983,30 +1003,17 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+     vulkan_mapping = p->backend == MAPPER_BACKEND_VULKAN;
+ #endif
+     if (acquire_fence >= 0 && !vulkan_mapping) {
+-        struct pollfd fence = {
+-            .fd = acquire_fence,
+-            .events = POLLIN,
+-        };
+-        int poll_result;
+-        do {
+-            poll_result = poll(&fence, 1, 100);
+-        } while (poll_result < 0 && (errno == EINTR || errno == EAGAIN));
+-        if (poll_result <= 0 || fence.revents & (POLLERR | POLLNVAL)) {
+-            MP_ERR(mapper, "Waiting for AImage acquire fence failed: "
+-                           "%d (revents 0x%x)\n",
+-                   poll_result, (unsigned)fence.revents);
+-            delete_image(o, image, acquire_fence);
++        if (!wait_fence_fd(mapper->log, &acquire_fence, "AImage acquire")) {
++            delete_image(o, mapper->log, image, acquire_fence);
+             return -1;
+         }
+-        close(acquire_fence);
+-        acquire_fence = -1;
+     }
+ 
+     AHardwareBuffer *hwbuf = NULL;
+     ret = o->AImage_getHardwareBuffer(image, &hwbuf);
+     if (ret != AMEDIA_OK) {
+         MP_ERR(mapper, "getHardwareBuffer failed: %d\n", ret);
+-        delete_image(o, image, acquire_fence);
++        delete_image(o, mapper->log, image, acquire_fence);
+         return -1;
+     }
+     mp_assert(hwbuf);
+@@ -1023,7 +1030,7 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+         ret = o->AImage_getCropRect(image, &crop);
+         if (ret != AMEDIA_OK) {
+             MP_ERR(mapper, "getCropRect failed: %d\n", ret);
+-            delete_image(o, image, acquire_fence);
++            delete_image(o, mapper->log, image, acquire_fence);
+             return -1;
+         }
+ 
+@@ -1031,7 +1038,7 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+             p->vk, image, hwbuf, &crop, data_space, mapper->src,
+             &acquire_fence);
+         if (result < 0)
+-            delete_image(o, image, acquire_fence);
++            delete_image(o, mapper->log, image, acquire_fence);
+         else
+             p->stats.mapped_images++;
+         return result;
+diff --git a/video/out/vo_mediacodec_embed.c b/video/out/vo_mediacodec_embed.c
+index a7d800a..c4f3413 100644
+--- a/video/out/vo_mediacodec_embed.c
++++ b/video/out/vo_mediacodec_embed.c
+@@ -134,10 +134,10 @@ static void flip_page(struct vo *vo)
+         int w = 0, h = 0;
+         if (vo_android_surface_size(vo, &w, &h))
+             vo_android_surface_frame_drawn(vo, w, h);
+-        int release_status = av_mediacodec_release_buffer_status(buffer, 1);
++        int release_status = av_mediacodec_release_buffer(buffer, 1);
+         if (release_status < 0) {
+             report_backend_error(vo, "video surface");
+-        } else if (release_status > 0) {
++        } else {
+             p->submitted_video = true;
+             // Codec source dimensions do not describe the output Surface.
+             vo_android_surface_frame_presented(vo, w, h);

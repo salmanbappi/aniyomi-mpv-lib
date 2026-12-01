@@ -4,6 +4,7 @@
 cd "$( dirname "${BASH_SOURCE[0]}" )/.."
 
 . ./include/depinfo.sh
+. ./include/mpv-fetch.sh
 
 msg() {
 	printf '==> %s\n' "$1"
@@ -44,7 +45,7 @@ build_prefix() {
 	fi
 }
 
-export WGET="wget --progress=bar:force"
+export WGET="wget --progress=bar:force --tries=3 --waitretry=2"
 
 if [ "$1" = "export" ]; then
 	# export variable with unique cache identifier
@@ -62,17 +63,7 @@ elif [ "$1" = "install" ]; then
 	IN_CI=1 ./include/download-sdk.sh
 
 	msg "Fetching mpv"
-	if [ ! -d deps/mpv ]; then
-		mkdir -p deps/mpv
-		cd deps/mpv
-		git init
-		git remote add origin https://github.com/mpv-player/mpv.git
-		git fetch --depth 1 origin $v_mpv
-		git checkout FETCH_HEAD
-		git apply -3 ../../patches/mpv_video_shaders.patch
-		git apply ../../patches/0001-command-add-estimated-frame-number-to-MPV_EVENT_TICK.patch
-		cd ../..
-	fi
+	fetch_mpv_source deps/mpv
 
 	msg "Trying to fetch existing prefix"
 	mkdir -p prefix

@@ -17,9 +17,11 @@ unset CC CXX # meson wants these unset
 
 meson setup $build --cross-file "$prefix_dir"/crossfile.txt \
 	--default-library shared \
+	-Db_lto=true -Db_lto_mode=thin \
 	-Diconv=disabled -D{lua,libcurl}=enabled \
+	-Dvulkan=disabled -Ddvbin=disabled -Dcplugins=disabled \
 	-Dlibmpv=true -Dcplayer=false \
-	-Dmanpage-build=disabled
+	-Dtests=false -Dmanpage-build=disabled
 
 ninja -C $build -j$cores
 if [ -f $build/libmpv.a ]; then

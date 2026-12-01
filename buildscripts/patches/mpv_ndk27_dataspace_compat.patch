@@ -1,0 +1,95 @@
+diff --git a/video/out/hwdec/hwdec_aimagereader.c b/video/out/hwdec/hwdec_aimagereader.c
+index a6832e5..919fb11 100644
+--- a/video/out/hwdec/hwdec_aimagereader.c
++++ b/video/out/hwdec/hwdec_aimagereader.c
+@@ -172,17 +172,17 @@ static enum aimage_color_standard source_color_standard(
+ 
+ static enum aimage_color_standard data_space_color_standard(int32_t data_space)
+ {
+-    switch (data_space & ADATASPACE_STANDARD_MASK) {
+-    case ADATASPACE_STANDARD_BT601_625:
+-    case ADATASPACE_STANDARD_BT601_625_UNADJUSTED:
+-    case ADATASPACE_STANDARD_BT601_525:
+-    case ADATASPACE_STANDARD_BT601_525_UNADJUSTED:
++    switch (data_space & STANDARD_MASK) {
++    case STANDARD_BT601_625:
++    case STANDARD_BT601_625_UNADJUSTED:
++    case STANDARD_BT601_525:
++    case STANDARD_BT601_525_UNADJUSTED:
+         return AIMAGE_COLOR_STANDARD_BT601;
+-    case ADATASPACE_STANDARD_BT709:
++    case STANDARD_BT709:
+         return AIMAGE_COLOR_STANDARD_BT709;
+-    case ADATASPACE_STANDARD_BT2020:
++    case STANDARD_BT2020:
+         return AIMAGE_COLOR_STANDARD_BT2020;
+-    case ADATASPACE_STANDARD_BT2020_CONSTANT_LUMINANCE:
++    case STANDARD_BT2020_CONSTANT_LUMINANCE:
+         return AIMAGE_COLOR_STANDARD_BT2020_CL;
+     default:
+         return AIMAGE_COLOR_STANDARD_UNKNOWN;
+@@ -191,13 +191,13 @@ static enum aimage_color_standard data_space_color_standard(int32_t data_space)
+ 
+ static enum pl_color_primaries data_space_primaries(int32_t data_space)
+ {
+-    switch (data_space & ADATASPACE_STANDARD_MASK) {
+-    case ADATASPACE_STANDARD_BT709:
++    switch (data_space & STANDARD_MASK) {
++    case STANDARD_BT709:
+         return PL_COLOR_PRIM_BT_709;
+-    case ADATASPACE_STANDARD_BT2020:
+-    case ADATASPACE_STANDARD_BT2020_CONSTANT_LUMINANCE:
++    case STANDARD_BT2020:
++    case STANDARD_BT2020_CONSTANT_LUMINANCE:
+         return PL_COLOR_PRIM_BT_2020;
+-    case ADATASPACE_STANDARD_DCI_P3:
++    case STANDARD_DCI_P3:
+         return PL_COLOR_PRIM_DCI_P3;
+     default:
+         return PL_COLOR_PRIM_UNKNOWN;
+@@ -206,10 +206,10 @@ static enum pl_color_primaries data_space_primaries(int32_t data_space)
+ 
+ static enum pl_color_levels data_space_levels(int32_t data_space)
+ {
+-    switch (data_space & ADATASPACE_RANGE_MASK) {
+-    case ADATASPACE_RANGE_FULL:
++    switch (data_space & RANGE_MASK) {
++    case RANGE_FULL:
+         return PL_COLOR_LEVELS_FULL;
+-    case ADATASPACE_RANGE_LIMITED:
++    case RANGE_LIMITED:
+         return PL_COLOR_LEVELS_LIMITED;
+     default:
+         return PL_COLOR_LEVELS_UNKNOWN;
+@@ -218,22 +218,22 @@ static enum pl_color_levels data_space_levels(int32_t data_space)
+ 
+ static enum pl_color_transfer data_space_transfer(int32_t data_space)
+ {
+-    switch (data_space & ADATASPACE_TRANSFER_MASK) {
+-    case ADATASPACE_TRANSFER_LINEAR:
++    switch (data_space & TRANSFER_MASK) {
++    case TRANSFER_LINEAR:
+         return PL_COLOR_TRC_LINEAR;
+-    case ADATASPACE_TRANSFER_SRGB:
++    case TRANSFER_SRGB:
+         return PL_COLOR_TRC_SRGB;
+-    case ADATASPACE_TRANSFER_SMPTE_170M:
++    case TRANSFER_SMPTE_170M:
+         return PL_COLOR_TRC_BT_1886;
+-    case ADATASPACE_TRANSFER_GAMMA2_2:
++    case TRANSFER_GAMMA2_2:
+         return PL_COLOR_TRC_GAMMA22;
+-    case ADATASPACE_TRANSFER_GAMMA2_6:
++    case TRANSFER_GAMMA2_6:
+         return PL_COLOR_TRC_GAMMA26;
+-    case ADATASPACE_TRANSFER_GAMMA2_8:
++    case TRANSFER_GAMMA2_8:
+         return PL_COLOR_TRC_GAMMA28;
+-    case ADATASPACE_TRANSFER_ST2084:
++    case TRANSFER_ST2084:
+         return PL_COLOR_TRC_PQ;
+-    case ADATASPACE_TRANSFER_HLG:
++    case TRANSFER_HLG:
+         return PL_COLOR_TRC_HLG;
+     default:
+         return PL_COLOR_TRC_UNKNOWN;
