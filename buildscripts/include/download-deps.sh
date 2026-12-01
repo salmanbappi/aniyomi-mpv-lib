@@ -22,7 +22,7 @@ fetch_tarball () {
 		# instead of piping a truncated or expired response into tar.
 		if $WGET "$url" -O "$tmp_archive"; then
 			mkdir -p "$dest"
-			if tar "$tar_flags" "$tmp_archive" -C "$dest" --strip-components=1; then
+			if tar "${tar_flags}f" "$tmp_archive" -C "$dest" --strip-components=1; then
 				rm -f "$tmp_archive"
 				return 0
 			fi
