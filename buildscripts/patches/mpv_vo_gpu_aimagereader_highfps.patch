@@ -15,27 +15,146 @@ index 022f1c8..c3e221f 100644
          // The frame stays mapped and in use until it is replaced.
          if (ok)
 diff --git a/video/out/hwdec/hwdec_aimagereader.c b/video/out/hwdec/hwdec_aimagereader.c
-index 577ef39..2017871 100644
+index 577ef39..82018ed 100644
 --- a/video/out/hwdec/hwdec_aimagereader.c
 +++ b/video/out/hwdec/hwdec_aimagereader.c
-@@ -458,7 +458,7 @@ static int init(struct ra_hwdec *hw)
+@@ -138,9 +138,6 @@ struct priv {
+     EGLImageKHR (EGLAPIENTRY *CreateImageKHR)(
+         EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *);
+     EGLBoolean (EGLAPIENTRY *DestroyImageKHR)(EGLDisplay, EGLImageKHR);
+-    EGLSyncKHR (EGLAPIENTRY *CreateSyncKHR)(EGLDisplay, EGLenum, const EGLint *);
+-    EGLBoolean (EGLAPIENTRY *DestroySyncKHR)(EGLDisplay, EGLSyncKHR);
+-    EGLint (EGLAPIENTRY *DupNativeFenceFDANDROID)(EGLDisplay, EGLSyncKHR);
+     EGLClientBuffer (EGLAPIENTRY *GetNativeClientBufferANDROID)(
+         const struct AHardwareBuffer *);
+     void (EGLAPIENTRY *EGLImageTargetTexture2DOES)(GLenum, GLeglImageOES);
+@@ -456,9 +453,9 @@ static int init(struct ra_hwdec *hw)
+             hw->glsl_extensions = es2_exts;
+     }
  
-     // Vulkan can retain 3 AImages in its direct or conversion slots; OpenGL
-     // retains 1. acquireLatestImage needs 2 free slots to discard older images.
+-    // Vulkan can retain 3 AImages in its direct or conversion slots; OpenGL
+-    // retains 1. acquireLatestImage needs 2 free slots to discard older images.
 -    const int max_images = use_vulkan ? 5 : 3;
++    // Vulkan can retain 3 AImages in its direct or conversion slots; keep 5
++    // slots for OpenGL as well so high-speed MediaCodec never starves acquireLatestImage.
 +    const int max_images = 5;
      // dummy dimensions, AImageReader only transports hardware buffers
      media_status_t ret = p->AImageReader_newWithUsage(16, 16,
          AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
-@@ -870,7 +870,10 @@ static media_status_t acquire_latest_image(struct ra_hwdec_mapper *mapper,
+@@ -589,21 +586,6 @@ static void uninit(struct ra_hwdec *hw)
+     }
+ }
+ 
+-static bool init_gl_release_fence(struct ra_hwdec_mapper *mapper)
+-{
+-    struct priv *p = mapper->priv;
+-    const char *extensions = eglQueryString(eglGetCurrentDisplay(), EGL_EXTENSIONS);
+-    if (!extensions ||
+-        !gl_check_extension(extensions, "EGL_ANDROID_native_fence_sync"))
+-        return false;
+-
+-    p->CreateSyncKHR = (void *)eglGetProcAddress("eglCreateSyncKHR");
+-    p->DestroySyncKHR = (void *)eglGetProcAddress("eglDestroySyncKHR");
+-    p->DupNativeFenceFDANDROID =
+-        (void *)eglGetProcAddress("eglDupNativeFenceFDANDROID");
+-    return p->CreateSyncKHR && p->DestroySyncKHR && p->DupNativeFenceFDANDROID;
+-}
+-
+ static int mapper_init(struct ra_hwdec_mapper *mapper)
+ {
+     struct priv *p = mapper->priv;
+@@ -651,11 +633,6 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
+         !p->GetNativeClientBufferANDROID || !p->EGLImageTargetTexture2DOES)
+         return -1;
+ 
+-    if (!init_gl_release_fence(mapper)) {
+-        MP_ERR(mapper, "EGL native release fences are unavailable\n");
+-        return -1;
+-    }
+-
+     // texture creation
+     gl->GenTextures(1, &p->gl_texture);
+     gl->BindTexture(GL_TEXTURE_EXTERNAL_OES, p->gl_texture);
+@@ -715,31 +692,7 @@ static bool release_gl_mapping(struct ra_hwdec_mapper *mapper)
+     struct priv *p = mapper->priv;
+     struct priv_owner *o = mapper->owner->priv;
+     bool ok = true;
+-    int fence = EGL_NO_NATIVE_FENCE_FD_ANDROID;
+ 
+-    if (p->image) {
+-        GL *gl = ra_gl_get(mapper->ra);
+-        const EGLint attribs[] = {EGL_NONE};
+-        EGLSyncKHR sync = p->CreateSyncKHR(p->egl_image_display,
+-                                         EGL_SYNC_NATIVE_FENCE_ANDROID, attribs);
+-        if (sync != EGL_NO_SYNC_KHR) {
+-            gl->Flush();
+-            fence = p->DupNativeFenceFDANDROID(p->egl_image_display, sync);
+-            if (!p->DestroySyncKHR(p->egl_image_display, sync)) {
+-                MP_ERR(mapper, "Failed to destroy EGL release sync: 0x%x\n",
+-                       eglGetError());
+-                ok = false;
+-            }
+-        }
+-        if (fence == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
+-            MP_ERR(mapper, "Failed to export EGL release fence: 0x%x\n",
+-                   eglGetError());
+-            // Export failure must not return an image still in use by GL.
+-            // This drain is error cleanup, never the normal release path.
+-            gl->Finish();
+-            ok = false;
+-        }
+-    }
+     if (p->egl_image) {
+         if (!p->DestroyImageKHR(p->egl_image_display, p->egl_image)) {
+             MP_ERR(mapper, "Failed to destroy EGLImage: 0x%x\n", eglGetError());
+@@ -749,8 +702,7 @@ static bool release_gl_mapping(struct ra_hwdec_mapper *mapper)
+         p->egl_image_display = EGL_NO_DISPLAY;
+     }
+     if (p->image) {
+-        delete_image(o, mapper->log, p->image,
+-                     fence != EGL_NO_NATIVE_FENCE_FD_ANDROID ? fence : -1);
++        o->AImage_delete(p->image);
+         p->image = NULL;
+     }
+     mp_image_unrefp(&p->gl_source_frame);
+@@ -823,8 +775,11 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
+ 
+ static void mapper_unmap(struct ra_hwdec_mapper *mapper)
+ {
+-    // Keep imported images alive for same-buffer redraws until their replacement
+-    // is ready. A different buffer must acquire its own matching image.
++    struct priv *p = mapper->priv;
++    // On OpenGL (vo=gpu), release immediately on unmap (after swap) so
++    // AImageReader buffers return without per-frame glFlush + fence overhead.
++    if (p->backend == MAPPER_BACKEND_GL)
++        release_gl_mapping(mapper);
+ }
+ 
+ static bool wait_fence_fd(struct mp_log *log, int *fence_fd, const char *label)
+@@ -870,7 +825,10 @@ static media_status_t acquire_latest_image(struct ra_hwdec_mapper *mapper,
  {
      struct priv *p = mapper->priv;
      struct priv_owner *o = mapper->owner->priv;
 -    int64_t deadline = mp_time_ns() + MP_TIME_MS_TO_NS(100);
 +    int wait_ms = 100;
-+    if (p->backend == MAPPER_BACKEND_GL && p->gl_source_frame)
-+        wait_ms = p->pending_retries ? 0 : 16;
++    if (p->backend == MAPPER_BACKEND_GL)
++        wait_ms = (p->stats.mapped_images > 0) ? 16 : (p->pending_retries ? 0 : 100);
 +    int64_t deadline = mp_time_ns() + MP_TIME_MS_TO_NS(wait_ms);
  
      while (true) {
          *image = NULL;
+@@ -966,6 +924,14 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
+     int acquire_fence = -1;
+     media_status_t ret = acquire_latest_image(mapper, &image, &acquire_fence);
+     if (ret == AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE) {
++        if (p->backend == MAPPER_BACKEND_GL && p->stats.mapped_images > 0) {
++            p->stats.unavailable_outputs++;
++            mp_image_unrefp(&p->pending_frame);
++            p->pending_retries = 0;
++            MP_VERBOSE(mapper, "No AImage arrived for released MediaCodec "
++                               "buffer; keeping previous frame.\n");
++            return 0;
++        }
+         // Bound retries so a buffer dropped by a decoder flush under upstream
+         // FFmpeg n9.0.2 cannot wedge paused or end-of-stream redraws forever.
+         p->pending_retries++;
