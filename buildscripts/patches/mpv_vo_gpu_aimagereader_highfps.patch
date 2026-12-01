@@ -1,0 +1,41 @@
+diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
+index 022f1c8..c3e221f 100644
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -4017,7 +4017,10 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
+ 
+         pass_describe(p, "map frame (hwdec)");
+         timer_pool_start(p->upload_timer);
+-        bool ok = ra_hwdec_mapper_map(p->hwdec_mapper, vimg->mpi) >= 0;
++        int map_ret = ra_hwdec_mapper_map(p->hwdec_mapper, vimg->mpi);
++        for (int i = 0; i < 5 && map_ret == RA_HWDEC_MAP_RETRY; i++)
++            map_ret = ra_hwdec_mapper_map(p->hwdec_mapper, vimg->mpi);
++        bool ok = map_ret >= 0;
+         vimg->hwdec_mapped = ok;
+         // The frame stays mapped and in use until it is replaced.
+         if (ok)
+diff --git a/video/out/hwdec/hwdec_aimagereader.c b/video/out/hwdec/hwdec_aimagereader.c
+index 577ef39..2017871 100644
+--- a/video/out/hwdec/hwdec_aimagereader.c
++++ b/video/out/hwdec/hwdec_aimagereader.c
+@@ -458,7 +458,7 @@ static int init(struct ra_hwdec *hw)
+ 
+     // Vulkan can retain 3 AImages in its direct or conversion slots; OpenGL
+     // retains 1. acquireLatestImage needs 2 free slots to discard older images.
+-    const int max_images = use_vulkan ? 5 : 3;
++    const int max_images = 5;
+     // dummy dimensions, AImageReader only transports hardware buffers
+     media_status_t ret = p->AImageReader_newWithUsage(16, 16,
+         AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
+@@ -870,7 +870,10 @@ static media_status_t acquire_latest_image(struct ra_hwdec_mapper *mapper,
+ {
+     struct priv *p = mapper->priv;
+     struct priv_owner *o = mapper->owner->priv;
+-    int64_t deadline = mp_time_ns() + MP_TIME_MS_TO_NS(100);
++    int wait_ms = 100;
++    if (p->backend == MAPPER_BACKEND_GL && p->gl_source_frame)
++        wait_ms = p->pending_retries ? 0 : 16;
++    int64_t deadline = mp_time_ns() + MP_TIME_MS_TO_NS(wait_ms);
+ 
+     while (true) {
+         *image = NULL;
