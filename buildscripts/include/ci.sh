@@ -45,7 +45,7 @@ build_prefix() {
 	fi
 }
 
-export WGET="wget --progress=bar:force"
+export WGET="wget --progress=bar:force --retry-on-http-error=618,500,502,503,504 --waitretry=2 --tries=5"
 
 if [ "$1" = "export" ]; then
 	# export variable with unique cache identifier
