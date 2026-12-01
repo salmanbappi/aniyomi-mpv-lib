@@ -16,6 +16,7 @@ fetch_mpv_source() {
 			git apply "$MPV_PATCH_DIR/0001-command-add-estimated-frame-number-to-MPV_EVENT_TICK.patch"
 			git apply "$MPV_PATCH_DIR/mpv_android_fdsan_fork.patch"
 			git apply "$MPV_PATCH_DIR/mpv_fongmi_ffmpeg9_compat.patch"
+			git apply "$MPV_PATCH_DIR/mpv_ndk27_dataspace_compat.patch"
 		)
 	fi
 }
