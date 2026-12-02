@@ -16,6 +16,89 @@ index 022f1c8..d5a856e 100644
      bool enabled = opts->target_hint == GL_TARGET_HINT_ON ||
                     (auto_hint && (!target_unknown || auto_source_hint));
      if (!enabled)
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index 9126b56..66f8720 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -1038,7 +1038,8 @@ static struct source_frame *get_source_frame(struct mppl_video *p,
+     return source;
+ }
+ 
+-static bool source_needs_snapshot(struct mppl_video *p, struct mp_image *image)
++static bool source_needs_snapshot(struct mppl_video *p, struct mp_image *image,
++                                  bool multi_frame)
+ {
+     struct mp_image *layers[] = {image, image->enhancement_layer};
+     for (int i = 0; i < MP_ARRAY_SIZE(layers); i++) {
+@@ -1047,7 +1048,7 @@ static bool source_needs_snapshot(struct mppl_video *p, struct mp_image *image)
+         struct ra_hwdec *hwdec = ra_hwdec_get(&p->hwdec_ctx, layers[i]->imgfmt);
+         const struct ra_hwdec_mapper_driver *driver =
+             hwdec ? hwdec->driver->mapper : NULL;
+-        if (driver && (driver->consumes_source ||
++        if (driver && ((driver->consumes_source && multi_frame) ||
+                        hwdec_driver_uses_deferred_dst_params(p, driver)))
+             return true;
+     }
+@@ -1119,6 +1120,13 @@ static bool copy_hwdec_plane(pl_gpu gpu, pl_dispatch dispatch, pl_tex src,
+     }
+ 
+     pl_fmt fmt = NULL;
++    if (source_fmt->type == PL_FMT_UNORM && source_fmt->component_depth[0] > 0) {
++        for (int n = components; !fmt && n <= 4; n++) {
++            fmt = pl_find_fmt(gpu, PL_FMT_UNORM, n,
++                              source_fmt->component_depth[0], 0,
++                              PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_RENDERABLE);
++        }
++    }
+     for (int n = components; !fmt && n <= 4; n++) {
+         fmt = pl_find_fmt(gpu, PL_FMT_FLOAT, n, 32, 0,
+                           PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_RENDERABLE);
+@@ -2077,9 +2085,10 @@ static void update_seek_reset(struct mppl_video *p, const struct vo_frame *frame
+ 
+ static int preload_deferred_hwdec_frame(struct mppl_video *p,
+                                         struct frame_priv *fp,
+-                                        struct mp_image *mpi)
++                                        struct mp_image *mpi,
++                                        bool multi_frame)
+ {
+-    if (!fp->source && source_needs_snapshot(p, mpi)) {
++    if (!fp->source && source_needs_snapshot(p, mpi, multi_frame)) {
+         fp->source = get_source_frame(p, mpi, fp->motion_id);
+         if (!fp->source)
+             return -1;
+@@ -2090,7 +2099,7 @@ static int preload_deferred_hwdec_frame(struct mppl_video *p,
+     fp->hwdec = ra_hwdec_get(&p->hwdec_ctx, source->imgfmt);
+     const struct ra_hwdec_mapper_driver *driver =
+         fp->hwdec ? fp->hwdec->driver->mapper : NULL;
+-    if (driver && (driver->consumes_source ||
++    if (driver && ((driver->consumes_source && multi_frame) ||
+                    hwdec_driver_uses_deferred_dst_params(p, driver)))
+     {
+         // A MediaCodec output is consumable once. Materialize it before a
+@@ -2115,8 +2124,8 @@ static int preload_deferred_hwdec_frame(struct mppl_video *p,
+         fp->el_hwdec = ra_hwdec_get(&p->hwdec_ctx, el->imgfmt);
+         const struct ra_hwdec_mapper_driver *el_driver =
+             fp->el_hwdec ? fp->el_hwdec->driver->mapper : NULL;
+-        if (el_driver && (el_driver->consumes_source ||
+-                         hwdec_driver_uses_deferred_dst_params(p, el_driver)))
++        if (el_driver && ((el_driver->consumes_source && multi_frame) ||
++                          hwdec_driver_uses_deferred_dst_params(p, el_driver)))
+         {
+             int ret = snapshot_hwdec_frame(
+                 p, &p->el_hwdec, fp->el_hwdec, mpi, el, false,
+@@ -2191,7 +2200,11 @@ static int queue_frame(struct mppl_video *p, const struct vo_frame *frame, int n
+     struct frame_priv *fp = mpi->priv;
+     mp_assert(fp->motion_id == id);
+     fp->motion_capture = motion && !p->motion_views;
+-    int ret = preload_deferred_hwdec_frame(p, fp, mpi);
++    bool hdr_peak = pl_color_transfer_is_hdr(mpi->params.color.transfer) &&
++                    p->pars->params.peak_detect_params &&
++                    frame->num_frames > 1;
++    bool multi_frame = motion || interpolate || p->queue_fields || hdr_peak;
++    int ret = preload_deferred_hwdec_frame(p, fp, mpi, multi_frame);
+     if (ret < 0)
+         return ret;
+ 
 diff --git a/video/out/hwdec/hwdec_aimagereader.c b/video/out/hwdec/hwdec_aimagereader.c
 index 577ef39..3fb0d31 100644
 --- a/video/out/hwdec/hwdec_aimagereader.c
