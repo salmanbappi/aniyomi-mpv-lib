@@ -18,6 +18,7 @@ fetch_mpv_source() {
 			git apply "$MPV_PATCH_DIR/mpv_fongmi_ffmpeg9_compat.patch"
 			git apply "$MPV_PATCH_DIR/mpv_ndk27_dataspace_compat.patch"
 			git apply "$MPV_PATCH_DIR/mpv_vo_gpu_aimagereader_highfps.patch"
+			git apply "$MPV_PATCH_DIR/mpv_prefetch_per_file_options.patch"
 		)
 	fi
 }
